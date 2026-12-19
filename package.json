@@ -1,7 +1,7 @@
 {
   "name": "@metarock13/dsh-session-delete-ru",
   "private": true,
-  "version": "0.6.3",
+  "version": "0.6.4",
   "description": "Управление чатами: архив, поиск, перенос в корзину, восстановление и удаление навсегда. Русская версия плагина xohmai.",
   "type": "module",
   "license": "Apache-2.0",

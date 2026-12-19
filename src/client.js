@@ -38,6 +38,33 @@ window.__ModuleLoader__.load({
       .sd-btn:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover, var(--dsw-alias-bg-layer-1)); border-color: var(--dsw-alias-border-l2) }
       .sd-btn:active:not(:disabled) { transform: scale(.96) }
       .sd-btn:disabled { opacity: .55; cursor: default }
+      .sd-delete-action {
+        display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+        box-sizing: border-box; border: 0; border-radius: 6px; cursor: pointer;
+        background: transparent; color: var(--dsw-alias-label-secondary);
+        width: 24px; height: 24px; margin: -4px; padding: 0;
+      }
+      .sd-delete-action[role=menuitem] {
+        width: 100%; margin: 0; padding: 6px 10px; height: auto; min-height: 32px;
+        justify-content: flex-start; gap: 8px; font: inherit; font-size: 13px;
+        color: var(--dsw-alias-state-error-primary);
+      }
+      .sd-delete-action:is(:hover,:focus-visible), .sd-delete-confirm .sd-danger:hover {
+        color: var(--dsw-alias-state-error-primary);
+        background: color-mix(in srgb, currentColor 10%, transparent);
+      }
+      .sd-delete-confirm {
+        box-sizing: border-box; margin: auto; padding: 20px; width: min(390px, 92vw);
+        max-height: 90dvh; overflow: auto; border: 1px solid var(--dsw-alias-border-l2);
+        border-radius: 16px; background: var(--dsw-alias-bg-base);
+        color: var(--dsw-alias-label-primary); font-size: 14px; line-height: 1.5;
+      }
+      .sd-delete-confirm::backdrop { background: color-mix(in srgb, var(--dsw-alias-label-primary) 22%, transparent); }
+      .sd-delete-confirm button { min-height: 34px; padding: 6px 14px; }
+      .sd-delete-confirm .sd-danger { color: var(--dsw-alias-state-error-primary); border-color: currentColor; }
+      .sd-delete-action:focus-visible, .sd-delete-confirm button:focus-visible {
+        outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: -2px;
+      }
       .sd-spin { display: inline-block; animation: sdSpin .8s linear infinite }
       /* 列表行：行间真实间距让相邻的选中背景彼此分开；选中/悬停样式统一在类里，
        * 避免 inline style 压掉 :hover（选中行悬停加深的反馈不能丢）。 */
@@ -153,8 +180,9 @@ window.__ModuleLoader__.load({
       if (!res.ok) throw Object.assign(new Error(data?.error?.message ?? `HTTP ${res.status}`), { data })
       return data
     }
-    function post(path, body) {
+    function post(path, body, signal) {
       return api(path, {
+        signal,
         method: 'POST',
         headers: { 'content-type': 'application/json', [HDR]: 'session-delete' },
         body: JSON.stringify(body ?? {}),
@@ -168,10 +196,11 @@ window.__ModuleLoader__.load({
      *   不再对已消失的会话发无谓请求（否则整批被 404 计成失败）；
      * - cascaded / skippedRunning 汇总进返回值，供通知展示。
      */
-    async function deleteMany(ids, currentId, onProgress) {
+    async function deleteMany(ids, currentId, onProgress, signal) {
       let ok = 0
       let failed = 0
       let cascaded = 0
+      let failedChildren = 0
       let message = null
       const okIds = []
       const skippedRunning = []
@@ -190,7 +219,8 @@ window.__ModuleLoader__.load({
           continue
         }
         try {
-          const r = await post(`${PREFIX}/delete`, { id })
+          const r = await post(`${PREFIX}/delete`, { id }, signal)
+          if (r?.ok !== true || r.id !== id) throw new Error('Сервер не подтвердил перенос. Обновите список чатов.')
           ok += 1
           countId(id)
           const casc = r?.cascade ?? {}
@@ -199,6 +229,7 @@ window.__ModuleLoader__.load({
             countId(c.id)
           }
           cascaded += (casc.deleted ?? []).length
+          failedChildren += (casc.failed ?? []).length
           skippedRunning.push(...(casc.skippedRunning ?? []))
         } catch (e) {
           failed += 1
@@ -211,7 +242,7 @@ window.__ModuleLoader__.load({
           workspacesService.startSession()
         } catch {}
       }
-      return { ok, failed, message, okIds, cascaded, skippedRunning }
+      return { ok, failed, message, okIds, cascaded, skippedRunning, failedChildren }
     }
 
     // ---------- 格式化 ----------
@@ -383,6 +414,8 @@ window.__ModuleLoader__.load({
       const [notice, setNotice] = useState(null) // { kind: 'ok'|'warn'|'err', title, detail, at }
       const [arm, setArm] = useState(null) // 单条两步确认的目标（会话 id 或回收站条目名）
       const [purgeAllArmed, setPurgeAllArmed] = useState(false)
+      const sidebarRevision = React.useRef(0)
+      const trashRevision = React.useRef(0)
 
       // ok 类通知 6 秒自动消失（warn/err 常驻，直到手动关闭或下一次操作）
       useEffect(() => {
@@ -400,6 +433,7 @@ window.__ModuleLoader__.load({
        * 仅右上角 ↻ 旋转。
        */
       async function loadList() {
+        const revision = sidebarRevision.current
         setListLoading(true)
         setListError(null)
         if (list === null) setListProgress({ count: 0, total: null })
@@ -442,6 +476,7 @@ window.__ModuleLoader__.load({
             if (done) break
           }
           rows.sort((a, b) => (b.mtimeMs ?? 0) - (a.mtimeMs ?? 0))
+          if (revision !== sidebarRevision.current) return loadList()
           setList(rows)
         } catch (e) {
           setListError(String(e?.message ?? e))
@@ -451,17 +486,31 @@ window.__ModuleLoader__.load({
         }
       }
       async function loadTrash() {
+        const revision = ++trashRevision.current
         setTrashLoading(true)
         setTrashError(null)
         try {
           const data = await api(`${PREFIX}/trash`)
-          setTrash(data.items ?? [])
+          if (revision === trashRevision.current) setTrash(data.items ?? [])
         } catch (e) {
-          setTrashError(String(e?.message ?? e))
+          if (revision === trashRevision.current) setTrashError(String(e?.message ?? e))
         } finally {
-          setTrashLoading(false)
+          if (revision === trashRevision.current) setTrashLoading(false)
         }
       }
+
+      useEffect(() => {
+        const update = ids => {
+          sidebarRevision.current++
+          const gone = new Set(ids)
+          setList(rows => rows?.filter(s => !gone.has(s.id)) ?? null)
+          setSelected(new Set())
+          setNotice(null)
+          loadTrash()
+        }
+        sidebarChanges.add(update)
+        return () => { sidebarChanges.delete(update) }
+      }, [])
 
       useEffect(() => {
         setNotice(null)
@@ -1289,6 +1338,119 @@ window.__ModuleLoader__.load({
     /** 设置面板 nav 行的显示文本（与注册 label 一致）。 */
     const NAV_LABEL = 'Управление чатами'
     const PANEL_ID = 'session-delete-ru'
+    const DELETE_ID = `${PANEL_ID}.trash`
+    const sidebarChanges = new Set()
+    const ru = text => clientCtx.locale.resolveText({ ru: text, en: text })
+    let requestDelete = null
+
+    function DeleteAction({ sessionId, displayTitle, useSessionAccess, closeMenu }) {
+      const allowed = useSessionAccess(sessionId, 'workspace/archiveSession')
+      if (!sessionId || !allowed) return null
+      const title = displayTitle?.trim() || `${ru('Без названия')} · ${shortId(sessionId)}`
+      const label = ru('Удалить…')
+      return h('button', {
+        type: 'button', className: 'sd-delete-action', 'aria-haspopup': 'dialog',
+        ...(closeMenu ? { role: 'menuitem', tabIndex: -1 } : {
+          title: ru('Переместить в корзину…'), 'aria-label': `${ru('Удалить чат')} «${title}»`,
+        }),
+        onClick: event => {
+          event.stopPropagation()
+          closeMenu?.()
+          requestDelete?.({ id: sessionId, title })
+        },
+      }, h(TrashIcon, { size: 14 }), closeMenu ? label : null)
+    }
+
+    function DeleteMenuItem(props) {
+      const [, setMenuOpen] = props.useMenuOpenState()
+      return h(DeleteAction, { ...props, closeMenu: () => setMenuOpen(false) })
+    }
+
+    // The menu and the row may both unmount. Keep the captured target in the frame.
+    function DeleteOverlay({ useSessionAccess }) {
+      const [target, setTarget] = useState(null)
+      const [notice, setNotice] = useState(null)
+      React.useLayoutEffect(() => {
+        requestDelete = next => {
+          setNotice(null)
+          setTarget(current => current ?? next)
+        }
+        return () => { requestDelete = null }
+      }, [])
+      useEffect(() => {
+        if (!notice) return
+        const timer = setTimeout(() => setNotice(null), 5500)
+        return () => clearTimeout(timer)
+      }, [notice])
+      if (target) return h(DeleteDialog, { target, useSessionAccess, close: () => setTarget(null), setNotice })
+      return notice && h('div', { role: 'status', style: {
+        position: 'fixed', insetInlineStart: '50%', transform: 'translateX(-50%)', bottom: 24,
+        pointerEvents: 'none', width: 'max-content', maxWidth: 'min(90vw, 460px)', padding: '9px 14px',
+        border: `1px solid ${T.border2}`, borderRadius: 10, fontSize: 13, background: T.bg, color: T.label,
+      } }, notice)
+    }
+
+    function DeleteDialog({ target, useSessionAccess, close, setNotice }) {
+      const allowed = useSessionAccess(target.id, 'workspace/archiveSession')
+      const dialog = React.useRef(null)
+      const pending = React.useRef(false)
+      const [busy, setBusy] = useState(false)
+      const [error, setError] = useState('')
+      React.useLayoutEffect(() => {
+        const node = dialog.current
+        node.showModal()
+        return () => node.close()
+      }, [])
+      const cancel = () => { if (!pending.current) close() }
+      async function confirm() {
+        if (pending.current || !allowed) return
+        pending.current = true
+        setBusy(true)
+        try {
+          // Archiving clears DSH's current selection. Never navigate away from another chat.
+          const signal = AbortSignal.timeout(30000)
+          const result = await deleteMany([target.id], undefined, undefined, signal)
+          if (!result.ok) {
+            setError(signal.aborted ? ru('Нет ответа. Перенос мог завершиться. Проверьте корзину перед повторной попыткой.')
+              : result.message || ru('Не удалось переместить чат в корзину.'))
+            return
+          }
+          refreshClientSessionList()
+          for (const update of sidebarChanges) update(result.okIds)
+          const summary = [ru('Чат в корзине.')]
+          if (result.skippedRunning.length) summary.push(`${ru('Пропущено активных дочерних чатов:')} ${result.skippedRunning.length}.`)
+          if (result.failedChildren) summary.push(`${ru('Не удалось перенести дочерних чатов:')} ${result.failedChildren}.`)
+          summary.push(ru('Вернуть: Управление чатами → Корзина.'))
+          setNotice(summary.join(' '))
+          close()
+        } catch (e) {
+          setError(String(e?.message ?? e))
+        } finally {
+          pending.current = false
+          setBusy(false)
+        }
+      }
+      const problem = error || (!allowed && !busy ? ru('Нет доступа к этому чату.') : '')
+      return h('dialog', {
+        className: 'sd-delete-confirm', ref: dialog, 'aria-labelledby': 'sd-delete-heading',
+        'aria-describedby': 'sd-delete-details', style: { pointerEvents: 'auto' },
+        onCancel: e => { e.preventDefault(); cancel() },
+      },
+      h('h2', { id: 'sd-delete-heading', style: { margin: 0, fontSize: 17, fontWeight: 600 } },
+        ru('Переместить чат в корзину?')),
+      h('div', { id: 'sd-delete-details' },
+        h('p', { style: { overflowWrap: 'anywhere', maxHeight: '22vh', overflow: 'auto', margin: '10px 0 6px' } }, h('bdi', null, target.title)),
+        h('p', { style: { color: T.secondary, margin: 0, fontSize: 13 } },
+          ru('Неактивные дочерние чаты тоже попадут в корзину. Вернуть их можно в разделе «Управление чатами».'))),
+      problem && h('p', { role: 'alert', style: { color: T.err, overflowWrap: 'anywhere' } }, problem),
+      busy && h('progress', { 'aria-label': ru('Перенос в корзину'), style: { width: '100%' } }),
+      h('div', { style: { display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 18, flexWrap: 'wrap' } },
+        h('button', { type: 'button', className: 'sd-btn', style: btnBase, disabled: busy, onClick: cancel },
+          ru(problem ? 'Закрыть' : 'Отмена')),
+        !problem && h('button', { type: 'button', className: 'sd-btn sd-danger', disabled: busy,
+          style: { ...btnBase, color: T.err, borderColor: T.err }, onClick: confirm },
+          h(TrashIcon, { size: 15 }), ru(busy ? 'Перенос…' : 'В корзину'))))
+    }
     const panelTitle = () => clientCtx.locale.resolveText({ en: NAV_LABEL, ru: NAV_LABEL })
 
     function ChatManagerIcon({ size = 18 }) {
@@ -1381,6 +1543,14 @@ window.__ModuleLoader__.load({
     function apply(ctx) {
       workspacesService = ctx.workspaces
       clientCtx = ctx
+      for (const [name, component, order] of [
+        ['shell.overlay', DeleteOverlay, 300],
+        ['sidebar.workspaces.session.row.action', DeleteAction, 300],
+        ['sidebar.workspaces.session.menu.item', DeleteMenuItem, 550],
+      ]) {
+        ctx.effect(() => ctx.slots.inject(name, () =>
+          ctx.slots.register({ name, id: DELETE_ID, order }, component)))
+      }
       ctx.effect(() => ctx.slots.inject('main', () =>
         ctx.slots.register({ name: 'main', key: PANEL_ID }, ChatManagerPanel)))
       ctx.effect(() => ctx.slots.inject('sidebar.panellist', () =>

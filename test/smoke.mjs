@@ -22,6 +22,21 @@ test('DSH: манифест, точка входа, переводы и нави
   }
 })
 
+test('Оба входа в боковой панели ведут к одному подтверждению, без очистки корзины', async () => {
+  const client = await text('src/client.js')
+  assert.ok(client.includes("['sidebar.workspaces.session.row.action', DeleteAction,"))
+  assert.ok(client.includes("['sidebar.workspaces.session.menu.item', DeleteMenuItem,"))
+  assert.ok(client.includes("['shell.overlay', DeleteOverlay,"))
+  const shortcuts = client.slice(client.indexOf('function DeleteAction('), client.indexOf('function DeleteDialog('))
+  assert.match(shortcuts, /requestDelete\?\.\(\{ id: sessionId, title \}\)/)
+  assert.match(shortcuts, /h\(DeleteAction, .*setMenuOpen\(false\)/)
+  assert.doesNotMatch(shortcuts, /deleteMany\(|post\(|purge/i)
+  const confirm = client.slice(client.indexOf('function DeleteDialog('), client.indexOf('const panelTitle'))
+  assert.match(confirm, /onClick: confirm/)
+  assert.match(confirm, /await deleteMany\(\[target\.id\], undefined, undefined, signal\)/)
+  assert.doesNotMatch(confirm, /purge/i)
+})
+
 test('Временное хранилище: архив, активный чат, корзина, возврат, удаление', async t => {
   const parent = await realpath(tmpdir())
   const root = await mkdtemp(join(parent, 'dsh-chat-test-'))
@@ -36,7 +51,8 @@ test('Временное хранилище: архив, активный чат
   })
   const id = 'session-ru-example'
   const running = 'session-ru-running'
-  const ids = [id, running]
+  const other = 'session-ru-other'
+  const ids = [id, running, other]
   const locate = ({ id }) => {
     assert.ok(ids.includes(id))
     return { path: join(root, 'sessions', 'test', id, 'session.jsonl.zstd') }
@@ -75,7 +91,12 @@ test('Временное хранилище: архив, активный чат
     return data
   }
   async function moveToTrash() {
-    await call('delete', { id })
+    const moved = await call('delete', { id })
+    assert.equal(moved.id, id)
+    assert.equal(moved.ok, true)
+    assert.ok(archive.has(id))
+    assert.ok(!archive.has(other))
+    assert.ok(existsSync(locate({ id: other }).path))
     assert.ok(!existsSync(locate({ id }).path))
     const { items } = await call('trash')
     assert.equal(items.length, 1)
@@ -90,7 +111,10 @@ test('Временное хранилище: архив, активный чат
   await call('restore', { entry: await moveToTrash() })
   assert.equal(await readFile(locate({ id }).path, 'utf8'), 'test')
   assert.ok(!archive.has(id))
-  await call('purge', { entry: await moveToTrash() })
+  const entry = await moveToTrash()
+  await call('delete', { id }, 404)
+  assert.equal((await call('trash')).items.length, 1)
+  await call('purge', { entry })
   assert.equal((await call('trash')).items.length, 0)
   assert.ok(existsSync(locate({ id: running }).path))
 })
