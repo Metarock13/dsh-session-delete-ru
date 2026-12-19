@@ -1,0 +1,55 @@
+{
+  "name": "@metarock13/dsh-session-delete-ru",
+  "private": true,
+  "version": "0.6.3",
+  "description": "Управление чатами: архив, поиск, перенос в корзину, восстановление и удаление навсегда. Русская версия плагина xohmai.",
+  "type": "module",
+  "license": "Apache-2.0",
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "cordis",
+    "session-management"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Metarock13/dsh-session-delete-ru.git"
+  },
+  "homepage": "https://github.com/Metarock13/dsh-session-delete-ru#readme",
+  "bugs": "https://github.com/Metarock13/dsh-session-delete-ru/issues",
+  "contributors": ["xohmai (original plugin)", "Metarock13 (Russian edition)"],
+  "exports": {
+    "./icon": "./icon.svg",
+    ".": "./src/index.js",
+    "./client": "./src/client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "icon.svg",
+    "README.md",
+    "src",
+    "tools",
+    "locale",
+    "cordis.patch.yml",
+    "SECURITY.md",
+    "CHANGELOG.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": []
+    }
+  },
+  "engines": {
+    "node": ">=20",
+    "dsh": "^0.3.0-rc.4"
+  },
+  "scripts": {
+    "test": "node --check src/client.js && node --check tools/unhide.mjs && node --test test/smoke.mjs"
+  }
+}
